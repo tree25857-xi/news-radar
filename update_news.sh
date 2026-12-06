@@ -33,13 +33,32 @@ if [ -z "$COUNT" ] || [ "$COUNT" -lt 1 ]; then
 fi
 log "✅ 取得 $COUNT 篇文章"
 
-# ── 只有 index.html 與 output/ 會變動 ──
-git add index.html output/ 2>/dev/null
+# ── 只有 index.html 會變動（output/ 已停用且在 .gitignore）──
+#
+# 🔴 2026-12-06 修正（網站停更 10 天的真正原因）：
+#   舊版是 `git add index.html output/ 2>/dev/null`
+#   → output/ 目錄不存在 → git 整條指令失敗（fatal: pathspec did not match）
+#   → 連 index.html 都沒被 stage
+#   → 接著 `git diff --cached --quiet` 看到空 staged → 誤判「內容無變更」
+#   → 不 commit、不 push
+#   → 排程每次都 exit 0 → cron 顯示 lastRunStatus=ok → 壞了 10 天無人察覺
+#
+#   修法：改用 `git add -A`（整個工作區），並用「工作區 vs HEAD」判斷有沒有變更，
+#         不再依賴 staged 區（staged 區在 git add 失敗時會是空 → 必然誤判）。
+#   .gitignore 已排除 output/、venv/、憑證、log → git add -A 安全。
+git add -A 2>/dev/null
 
-if git diff --cached --quiet; then
+if git diff --quiet HEAD -- . ; then
   log "ℹ️ 內容無變更，不產生 commit"
   echo "ok $COUNT nochange $(date -u +%FT%TZ)" > "$STATUSFILE"
   exit 0
+fi
+
+if [ -z "$(git diff --cached --name-only)" ]; then
+  # ⚠️ 有變更但沒 stage 成功 → 必須報錯，不能靜默當作「無變更」
+  log "❌ 工作區有變更但 git add 未 stage 任何檔案 → 中止"
+  echo "error stage-failed $(date -u +%FT%TZ)" > "$STATUSFILE"
+  exit 1
 fi
 
 git commit -q -m "Auto update: $(date '+%Y-%m-%d %H:%M')" || { log "❌ commit 失敗"; exit 1; }
